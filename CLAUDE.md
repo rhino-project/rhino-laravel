@@ -145,11 +145,10 @@ When you add or modify a feature in this library, you MUST also update:
    - Find the relevant doc page and update it
    - If adding a new feature, create a new doc page or add to the appropriate existing page
 
-2. **Rhino Skill File** — The AI reference file at `../rhino-docs/static/skills/server/SKILL.md`:
-   - Update the Feature Summary table if adding a new feature
-   - Update the relevant section with new/changed behavior
-   - Add Q&A entries for common questions about the change
-   - Update code examples if the API changed
+2. **Rhino Skill** — One skill for every stack, at `../rhino-docs/static/skills/rhino/`:
+   - Update the reference that covers the change (`references/server.md`, `access.md`, `client.md`, `install.md`), and the name table in `references/stacks.md`
+   - Keep it short: rules and decisions, not a copy of the docs
+   - If the change makes a new kind of mistake possible, consider a check in `scripts/rhino-lint.mjs`
 
 **The docs and skill file are the source of truth for users and AI assistants. If they're outdated, users will get wrong information.**
 

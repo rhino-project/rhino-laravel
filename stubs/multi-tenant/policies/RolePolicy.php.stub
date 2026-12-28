@@ -2,40 +2,48 @@
 
 namespace App\Policies;
 
-use App\Models\Role;
-use App\Models\User;
-use Illuminate\Auth\Access\Response;
+use Illuminate\Contracts\Auth\Authenticatable;
+use Rhino\Policies\ResourcePolicy;
 
-class RolePolicy
+/**
+ * Policy for the Role model.
+ *
+ * Reading roles follows the normal permission checks ('roles.index',
+ * 'roles.show').
+ *
+ * Writing them through the API is always denied, even for a role that holds
+ * '*'. The roles table is shared by every organization, so an administrator of
+ * one organization would otherwise rename or delete the roles of all the
+ * others. Manage roles in a seeder or a migration. The denial lives here, and
+ * not only in the model's $exceptActions, because the nested endpoint writes
+ * through the policy without going through the per-model routes.
+ */
+class RolePolicy extends ResourcePolicy
 {
-    public function viewAny(?User $user): Response
+    protected ?string $resourceSlug = 'roles';
+
+    public function create(?Authenticatable $user): bool
     {
-        return $user ? Response::allow() : Response::deny();
+        return false;
     }
 
-    public function view(?User $user, Role $role): Response
+    public function update(?Authenticatable $user, $role): bool
     {
-        return $user ? Response::allow() : Response::deny();
+        return false;
     }
 
-    public function create(?User $user): Response
+    public function delete(?Authenticatable $user, $role): bool
     {
-        // Only authenticated users can create roles
-        // You may want to restrict this to admins only
-        return $user ? Response::allow() : Response::deny();
+        return false;
     }
 
-    public function update(?User $user, Role $role): Response
+    public function restore(?Authenticatable $user, $role): bool
     {
-        // Only authenticated users can update roles
-        // You may want to restrict this to admins only
-        return $user ? Response::allow() : Response::deny();
+        return false;
     }
 
-    public function delete(?User $user, Role $role): Response
+    public function forceDelete(?Authenticatable $user, $role): bool
     {
-        // Only authenticated users can delete roles
-        // You may want to restrict this to admins only
-        return $user ? Response::allow() : Response::deny();
+        return false;
     }
 }

@@ -2,59 +2,52 @@
 
 namespace App\Policies;
 
-use App\Models\Organization;
-use App\Models\User;
-use Illuminate\Auth\Access\Response;
+use Illuminate\Contracts\Auth\Authenticatable;
+use Rhino\Policies\ResourcePolicy;
 
-class OrganizationPolicy
+/**
+ * Policy for the Organization model.
+ *
+ * Every action follows the normal permission checks ('organizations.index',
+ * 'organizations.update', ...). Actions on one organization also require the
+ * user to belong to it, so a permission held in one organization never reaches
+ * another.
+ */
+class OrganizationPolicy extends ResourcePolicy
 {
-    public function viewAny(?User $user): Response
+    protected ?string $resourceSlug = 'organizations';
+
+    public function view(?Authenticatable $user, $organization): bool
     {
-        return $user ? Response::allow() : Response::deny();
+        return parent::view($user, $organization) && $this->belongsTo($user, $organization);
     }
 
-    public function view(?User $user, Organization $organization): Response
+    public function update(?Authenticatable $user, $organization): bool
     {
-        if (!$user) {
-            return Response::deny();
-        }
-
-        // Users can view organizations they belong to
-        return $user->organizations()->where('organizations.id', $organization->id)->exists()
-            ? Response::allow()
-            : Response::deny();
+        return parent::update($user, $organization) && $this->belongsTo($user, $organization);
     }
 
-    public function create(?User $user): Response
+    public function delete(?Authenticatable $user, $organization): bool
     {
-        // Only authenticated users can create organizations
-        // You may want to restrict this further (e.g., only admins)
-        return $user ? Response::allow() : Response::deny();
+        return parent::delete($user, $organization) && $this->belongsTo($user, $organization);
     }
 
-    public function update(?User $user, Organization $organization): Response
+    public function restore(?Authenticatable $user, $organization): bool
     {
-        if (!$user) {
-            return Response::deny();
-        }
-
-        // Users can update organizations they belong to
-        // You may want to check for specific roles (e.g., admin, owner)
-        return $user->organizations()->where('organizations.id', $organization->id)->exists()
-            ? Response::allow()
-            : Response::deny();
+        return parent::restore($user, $organization) && $this->belongsTo($user, $organization);
     }
 
-    public function delete(?User $user, Organization $organization): Response
+    public function forceDelete(?Authenticatable $user, $organization): bool
     {
-        if (!$user) {
-            return Response::deny();
-        }
+        return parent::forceDelete($user, $organization) && $this->belongsTo($user, $organization);
+    }
 
-        // Users can delete organizations they belong to
-        // You may want to restrict this to owners/admins only
-        return $user->organizations()->where('organizations.id', $organization->id)->exists()
-            ? Response::allow()
-            : Response::deny();
+    /**
+     * Whether the user is a member of the organization.
+     */
+    protected function belongsTo(?Authenticatable $user, $organization): bool
+    {
+        return $user !== null
+            && $user->organizations()->whereKey($organization->getKey())->exists();
     }
 }

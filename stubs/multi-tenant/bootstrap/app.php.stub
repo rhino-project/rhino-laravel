@@ -17,9 +17,7 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        $middleware->api(append: [
-            {{ middlewareClass }}::class,
-        ]);
+        {{ apiMiddleware }}
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->renderable(function (AuthenticationException $e, $request) {
@@ -35,6 +33,9 @@ return Application::configure(basePath: dirname(__DIR__))
             return response()->json(['message' => 'Resource not found'], 404);
         });
         $exceptions->renderable(function (ValidationException $e, $request) {
-            return response()->json(['message' => 'Validation failed'], 422);
+            return response()->json([
+                'message' => 'Validation failed',
+                'errors' => $e->errors(),
+            ], $e->status);
         });
     })->create();

@@ -4,6 +4,7 @@ namespace Rhino\Commands;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\File;
+use Rhino\Support\SkillInstaller;
 
 use function Laravel\Prompts\confirm;
 use function Laravel\Prompts\info;
@@ -87,6 +88,14 @@ class InstallCommand extends Command
             }
         }
 
+        if ($this->needsSingleTenantSetup($features)) {
+            if (!$this->ensureSanctumInstalled()) {
+                warning('Skipping login setup: Sanctum is required.');
+            } else {
+                $this->installSingleTenant();
+            }
+        }
+
         if (in_array('audit_trail', $features)) {
             $this->installAuditTrail();
         }
@@ -160,6 +169,12 @@ class InstallCommand extends Command
     protected function publishSanctumMigrations(): void
     {
         $this->components->task('Publishing Sanctum migrations', function () {
+            // Each publish gets a new timestamp, so publishing again would
+            // create the same table twice.
+            if (!empty(glob(database_path('migrations/*_create_personal_access_tokens_table.php')))) {
+                return;
+            }
+
             $this->callSilently('vendor:publish', [
                 '--provider' => 'Laravel\Sanctum\SanctumServiceProvider',
                 '--tag' => 'sanctum-migrations',
@@ -216,6 +231,83 @@ class InstallCommand extends Command
                 '--tag' => 'routes',
             ]);
         });
+
+        // An existing routes/api.php (from `php artisan install:api`, say) is
+        // kept, which leaves the app without Rhino's routes.
+        $routesPath = base_path('routes/api.php');
+        if (File::exists($routesPath) && !str_contains(File::get($routesPath), 'GlobalController')) {
+            warning('routes/api.php already exists and was kept, so Rhino\'s routes are not registered.');
+            $this->line('  <fg=gray>Replace it: php artisan vendor:publish --provider="Rhino\GlobalControllerServiceProvider" --tag=routes --force</>');
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Single tenant
+    // ------------------------------------------------------------------
+
+    /**
+     * Whether to set up login and permissions without organizations.
+     *
+     * An app that already has a tenant group keeps its setup: choosing only
+     * "Publish config & routes" there must not turn it into a single-tenant app.
+     */
+    protected function needsSingleTenantSetup(array $features): bool
+    {
+        return in_array('publish', $features)
+            && !in_array('multi_tenant', $features)
+            && !config('rhino.route_groups.tenant');
+    }
+
+    /**
+     * Without organizations there are no user_roles: permissions live on
+     * users.permissions, and the 'default' group of the published config
+     * already serves every registered model.
+     */
+    protected function installSingleTenant(): void
+    {
+        $this->components->task('Creating permissions migration', fn () => $this->createUserPermissionsMigration());
+        $this->components->task('Updating User model', fn () => $this->updateSingleTenantUserModel());
+    }
+
+    protected function createUserPermissionsMigration(): void
+    {
+        $migrationsPath = database_path('migrations');
+
+        if (!empty(glob($migrationsPath . '/*_add_permissions_to_users_table.php'))) {
+            return;
+        }
+
+        File::ensureDirectoryExists($migrationsPath);
+
+        File::copy(
+            __DIR__ . '/../../stubs/single-tenant/migrations/add_permissions_to_users_table.php.stub',
+            $migrationsPath . '/' . now()->format('Y_m_d_His') . '_add_permissions_to_users_table.php'
+        );
+    }
+
+    protected function updateSingleTenantUserModel(): void
+    {
+        $userModelPath = app_path('Models/User.php');
+
+        if (!File::exists($userModelPath)) {
+            return;
+        }
+
+        $content = $this->addUserTrait(File::get($userModelPath), 'Laravel\Sanctum\HasApiTokens');
+        $content = $this->addUserTrait($content, 'Rhino\Traits\HasPermissions');
+
+        // 'permissions' is cast but never made fillable: a client must not be
+        // able to grant itself permissions through mass assignment.
+        if (!preg_match("/'permissions'\s*=>/", $content)) {
+            $content = preg_replace(
+                '/(function casts\(\)[^{]*\{\s*return \[|\$casts\s*=\s*\[)/',
+                "$1\n            'permissions' => 'array',",
+                $content,
+                1
+            );
+        }
+
+        File::put($userModelPath, $content);
     }
 
     // ------------------------------------------------------------------
@@ -342,10 +434,9 @@ class InstallCommand extends Command
 
         File::ensureDirectoryExists(dirname($apiRoutesPath));
 
-        File::copy(
-            $this->stubPath . '/routes/api-route-prefix.php.stub',
-            $apiRoutesPath
-        );
+        // The same file `vendor:publish --tag=routes` gives, so the wizard can
+        // never fall behind the package's routes.
+        File::copy(__DIR__ . '/../../routes/api.php', $apiRoutesPath);
     }
 
     protected function createMiddleware(): void
@@ -417,28 +508,9 @@ class InstallCommand extends Command
 
         $relationshipsStub = File::get($this->stubPath . '/user-relationships.php.stub');
 
-        // Step 1: Add traits to the "use" line inside the class BEFORE adding imports
-        // (Adding imports first would cause strpos checks to find the class name in the import line)
-
-        // Add HasApiTokens to the use traits line
-        if (strpos($userModelContent, 'HasApiTokens') === false) {
-            $userModelContent = preg_replace(
-                '/(use\s+HasFactory(?:,\s*\w+)*)(;)/',
-                '$1, HasApiTokens$2',
-                $userModelContent,
-                1
-            );
-        }
-
-        // Add HasPermissions to the use traits line
-        if (strpos($userModelContent, 'HasPermissions') === false) {
-            $userModelContent = preg_replace(
-                '/(use\s+HasFactory(?:,\s*\w+)*)(;)/',
-                '$1, HasPermissions$2',
-                $userModelContent,
-                1
-            );
-        }
+        // Step 1: Add the traits (and their imports)
+        $userModelContent = $this->addUserTrait($userModelContent, 'Laravel\Sanctum\HasApiTokens');
+        $userModelContent = $this->addUserTrait($userModelContent, 'Rhino\Traits\HasPermissions');
 
         // Step 2: Add "implements HasRoleBasedValidation" to class declaration
         $userModelContent = preg_replace(
@@ -452,22 +524,6 @@ class InstallCommand extends Command
             $userModelContent = str_replace(
                 'namespace App\Models;',
                 "namespace App\Models;\n\nuse App\Models\Organization;\nuse App\Models\Role;",
-                $userModelContent
-            );
-        }
-
-        if (strpos($userModelContent, 'Laravel\Sanctum\HasApiTokens') === false) {
-            $userModelContent = str_replace(
-                'namespace App\Models;',
-                "namespace App\Models;\n\nuse Laravel\Sanctum\HasApiTokens;",
-                $userModelContent
-            );
-        }
-
-        if (strpos($userModelContent, 'Rhino\Traits\HasPermissions') === false) {
-            $userModelContent = str_replace(
-                'namespace App\Models;',
-                "namespace App\Models;\n\nuse Rhino\Traits\HasPermissions;",
                 $userModelContent
             );
         }
@@ -488,6 +544,31 @@ class InstallCommand extends Command
         );
 
         File::put($userModelPath, $userModelContent);
+    }
+
+    /**
+     * Use a trait in the User class and import it. A trait the class already
+     * uses is left alone.
+     */
+    protected function addUserTrait(string $content, string $trait): string
+    {
+        $name = class_basename($trait);
+
+        // An indented `use` is a trait; an import starts at the line's edge.
+        if (!preg_match('/^[ \t]+use\s[^;]*\b' . $name . '\b/m', $content)) {
+            $content = preg_replace('/^([ \t]+use\s+HasFactory\b[^;{]*)/m', '$1, ' . $name, $content, 1, $added);
+
+            // No `use HasFactory` to extend: give the class its own line.
+            if (!$added) {
+                $content = preg_replace('/(\bclass User\b[^{]*\{)/', "$1\n    use {$name};\n", $content, 1);
+            }
+        }
+
+        if (!str_contains($content, "use {$trait};")) {
+            $content = str_replace('namespace App\Models;', "namespace App\Models;\n\nuse {$trait};", $content);
+        }
+
+        return $content;
     }
 
     protected function updateAppServiceProvider(): void
@@ -678,7 +759,9 @@ class InstallCommand extends Command
 
     protected function runPostInstallSteps(array $features): void
     {
-        $hasMigrations = in_array('multi_tenant', $features) || in_array('audit_trail', $features);
+        $multiTenant = in_array('multi_tenant', $features);
+        $singleTenant = $this->needsSingleTenantSetup($features);
+        $hasMigrations = $multiTenant || $singleTenant || in_array('audit_trail', $features);
 
         if ($hasMigrations) {
             $runMigrate = confirm(
@@ -693,7 +776,7 @@ class InstallCommand extends Command
             }
         }
 
-        if (in_array('multi_tenant', $features)) {
+        if ($multiTenant) {
             $runSeed = confirm(
                 label: 'Would you like to seed the database? (Roles, Organizations, UserRoles)',
                 default: true,
@@ -704,29 +787,35 @@ class InstallCommand extends Command
                     $this->callSilently('db:seed');
                 });
             }
+        }
 
+        if ($multiTenant || $singleTenant) {
             $configureBootstrap = confirm(
                 label: 'Would you like to configure bootstrap/app.php? (API routes, middleware, exception handlers)',
                 default: true,
             );
 
             if ($configureBootstrap) {
-                $this->components->task('Configuring bootstrap/app.php', function () {
-                    $this->overwriteBootstrapApp();
+                $this->components->task('Configuring bootstrap/app.php', function () use ($multiTenant) {
+                    $this->overwriteBootstrapApp($multiTenant);
                 });
             }
         }
     }
 
-    protected function overwriteBootstrapApp(): void
+    protected function overwriteBootstrapApp(bool $multiTenant = true): void
     {
         $bootstrapPath = base_path('bootstrap/app.php');
 
-        $middlewareClass = '\\Rhino\\Http\\Middleware\\ResolveOrganizationFromRoute';
+        $apiMiddleware = $multiTenant
+            ? "\$middleware->api(append: [\n"
+                . "            \\Rhino\\Http\\Middleware\\ResolveOrganizationFromRoute::class,\n"
+                . '        ]);'
+            : '//';
 
         $stubPath = $this->stubPath ?? __DIR__ . '/../../stubs/multi-tenant';
         $stub = File::get($stubPath . '/bootstrap/app.php.stub');
-        $content = str_replace('{{ middlewareClass }}', $middlewareClass, $stub);
+        $content = str_replace('{{ apiMiddleware }}', $apiMiddleware, $stub);
 
         File::put($bootstrapPath, $content);
     }
@@ -764,85 +853,40 @@ class InstallCommand extends Command
     {
         $this->newLine();
 
-        $installSkills = confirm(
-            label: 'Install Rhino AI skills for Claude Code?',
+        $wanted = confirm(
+            label: 'Install the Rhino AI skill in this project?',
             default: true,
-            hint: 'Copies 13 slash commands to .claude/commands/ (always overwritten with latest version)',
+            hint: 'It guides your AI assistant from planning to a tested app',
         );
 
-        if (! $installSkills) {
+        if (! $wanted) {
             return;
         }
 
-        $skillsSourceDir = dirname(__DIR__, 2) . '/stubs/skills';
-        $destDir = base_path('.claude/commands');
+        $tools = multiselect(
+            label: 'Which AI tools do you use?',
+            options: [
+                'claude' => 'Claude Code (.claude/skills/rhino)',
+                'agents' => 'Cursor, Codex and others (.agents/skills/rhino)',
+            ],
+            default: ['claude'],
+        );
 
-        File::ensureDirectoryExists($destDir);
-
-        $skillFiles = File::glob($skillsSourceDir . '/rhino-*.md');
-
-        if (empty($skillFiles)) {
-            warning('No skill files found in package stubs. This may indicate a broken installation.');
+        if ($tools === []) {
             return;
         }
 
-        $installed = 0;
+        try {
+            $directories = app(SkillInstaller::class)->install(base_path(), $tools);
+        } catch (\Throwable $e) {
+            warning("Could not download the Rhino skill: {$e->getMessage()}");
+            $this->line('  <fg=gray>Everything else is installed. Get the skill at https://rhino-project.org</>');
 
-        foreach ($skillFiles as $skillFile) {
-            $filename = basename($skillFile);
-            $destFile = $destDir . '/' . $filename;
-
-            $this->components->task("Installing /rhino:" . str_replace(['rhino-', '.md'], '', $filename), function () use ($skillFile, $destFile) {
-                File::copy($skillFile, $destFile);
-            });
-
-            $installed++;
+            return;
         }
 
-        // Also install the legacy SKILL.md for Cursor/AI tools if requested
-        $alsoLegacy = confirm(
-            label: 'Also install the full Rhino reference for Cursor or other AI tools?',
-            default: false,
-            hint: 'Downloads the complete reference file for non-Claude tools',
-        );
-
-        if ($alsoLegacy) {
-            $legacyTools = multiselect(
-                label: 'Which tools?',
-                options: [
-                    'cursor' => 'Cursor (.cursor/rules/rhino/)',
-                    'ai' => 'AI Directory (.ai/skills/rhino/)',
-                ],
-                default: ['cursor'],
-            );
-
-            if (! empty($legacyTools)) {
-                $url = 'https://agent-code.dev/skills/server/SKILL.md';
-                $content = @file_get_contents($url);
-
-                if ($content === false) {
-                    warning('Could not download reference file. You can manually download it from:');
-                    $this->line("  <fg=gray>{$url}</>");
-                } else {
-                    $destinations = [
-                        'cursor' => '.cursor/rules/rhino/SKILL.md',
-                        'ai' => '.ai/skills/rhino/SKILL.md',
-                    ];
-
-                    foreach ($legacyTools as $tool) {
-                        $destFile = base_path($destinations[$tool]);
-
-                        $this->components->task("Installing reference for {$tool}", function () use ($destFile, $content) {
-                            File::ensureDirectoryExists(dirname($destFile));
-                            File::put($destFile, $content);
-                        });
-                    }
-                }
-            }
-        }
-
-        info("{$installed} Rhino skills installed to .claude/commands/");
-        $this->line('  <fg=gray>Run any skill in Claude Code: /rhino:feature, /rhino:review, etc.</>');
+        info('Rhino skill installed in ' . implode(' and ', $directories));
+        $this->line('  <fg=gray>Open your AI assistant here and type /rhino (in Codex, $rhino)</>');
     }
 
     protected function arrayToShortSyntax(array $array, int $depth = 1): string
