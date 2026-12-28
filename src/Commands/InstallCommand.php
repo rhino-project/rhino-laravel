@@ -354,6 +354,11 @@ class InstallCommand extends Command
             $this->stubPath . '/migrations/create_org_role_permissions_table.php.stub',
             $migrationsPath . "/{$timestamp}_03_create_org_role_permissions_table.php"
         );
+
+        File::copy(
+            __DIR__ . '/../../database/migrations/2026_01_21_134921_create_organization_invitations_table.php',
+            $migrationsPath . "/{$timestamp}_04_create_organization_invitations_table.php"
+        );
     }
 
     protected function createModels(array $roles = ['admin']): void

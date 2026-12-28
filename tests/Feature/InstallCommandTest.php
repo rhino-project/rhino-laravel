@@ -203,8 +203,7 @@ class InstallCommandTest extends TestCase
         $files = File::files($migrationsDir);
         $fileNames = array_map(fn ($f) => $f->getFilename(), $files);
 
-        // There should be four migration files
-        $this->assertCount(4, $files);
+        $this->assertCount(5, $files);
 
         // Check file naming pattern (timestamp prefix + descriptive suffix)
         $orgMigration = collect($fileNames)->first(fn ($n) => str_contains($n, 'create_organizations_table'));
@@ -212,6 +211,8 @@ class InstallCommandTest extends TestCase
         $userRoleMigration = collect($fileNames)->first(fn ($n) => str_contains($n, 'create_user_roles_table'));
         $orgRolePermMigration = collect($fileNames)->first(fn ($n) => str_contains($n, 'create_org_role_permissions_table'));
 
+        $invitationMigration = collect($fileNames)->first(fn ($n) => str_contains($n, 'create_organization_invitations_table'));
+        $this->assertNotNull($invitationMigration, 'Invitations migration file should exist');
         $this->assertNotNull($orgMigration, 'Organizations migration file should exist');
         $this->assertNotNull($roleMigration, 'Roles migration file should exist');
         $this->assertNotNull($userRoleMigration, 'User roles migration file should exist');

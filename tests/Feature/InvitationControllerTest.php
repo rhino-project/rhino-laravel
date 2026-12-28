@@ -6,11 +6,9 @@ use App\Models\Organization;
 use App\Models\Role;
 use App\Models\User;
 use App\Models\UserRole;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Route;
-use Illuminate\Support\Facades\Schema;
 use Rhino\Controllers\InvitationController;
 use Rhino\Models\OrganizationInvitation;
 use Rhino\Notifications\InvitationNotification;
@@ -25,20 +23,8 @@ class InvitationControllerTest extends TestCase
 
         $this->loadMigrationsFrom(__DIR__ . '/../database/migrations');
 
-        Schema::create('organization_invitations', function (Blueprint $table) {
-            $table->id();
-            $table->foreignId('organization_id')->constrained()->onDelete('cascade');
-            $table->string('email')->index();
-            $table->string('route_group')->nullable();
-            $table->foreignId('role_id')->constrained()->onDelete('cascade');
-            $table->string('token', 64)->unique()->index();
-            $table->foreignId('invited_by')->constrained('users')->onDelete('cascade');
-            $table->string('status')->default('pending');
-            $table->timestamp('expires_at')->nullable();
-            $table->timestamp('accepted_at')->nullable();
-            $table->timestamps();
-            $table->softDeletes();
-        });
+        // The migration the installer copies into an app.
+        (require __DIR__ . '/../../database/migrations/2026_01_21_134921_create_organization_invitations_table.php')->up();
 
         Mail::fake();
         Gate::policy(OrganizationInvitation::class, InvitationPolicy::class);
@@ -317,6 +303,48 @@ class InvitationControllerTest extends TestCase
 
         $response->assertStatus(422);
         $response->assertJsonFragment(['message' => 'A pending invitation already exists for this email']);
+    }
+
+    public function test_an_email_can_be_invited_and_cancelled_more_than_once(): void
+    {
+        $org = $this->createOrg();
+        $role = $this->createRole();
+        $user = $this->createUserInOrg($org, $role);
+
+        foreach ([1, 2] as $time) {
+            $id = $this->actingAs($user, 'sanctum')
+                ->postJson('/api/test-org/invitations', ['email' => 'again@test.com', 'role_id' => $role->id])
+                ->assertStatus(201)
+                ->json('id');
+
+            $this->actingAs($user, 'sanctum')->postJson("/api/test-org/invitations/{$id}/cancel")->assertOk();
+        }
+
+        $this->assertSame(2, OrganizationInvitation::where('status', 'cancelled')->count());
+    }
+
+    public function test_an_expired_invitation_does_not_block_a_new_one(): void
+    {
+        $org = $this->createOrg();
+        $role = $this->createRole();
+        $user = $this->createUserInOrg($org, $role);
+        $this->createInvitation($org, $role, $user, ['email' => 'late@test.com', 'expires_at' => now()->subDay()]);
+
+        $this->actingAs($user, 'sanctum')
+            ->postJson('/api/test-org/invitations', ['email' => 'late@test.com', 'role_id' => $role->id])
+            ->assertStatus(201);
+    }
+
+    public function test_the_email_of_an_invitation_without_an_organization_renders(): void
+    {
+        config(['app.name' => 'Helpdesk']);
+        $role = $this->createRole();
+        $user = $this->createUserInOrg($this->createOrg(), $role);
+        $invitation = OrganizationInvitation::create([
+            'organization_id' => null, 'route_group' => 'admin', 'email' => 'a@test.com', 'role_id' => $role->id, 'invited_by' => $user->id,
+        ]);
+
+        $this->assertStringContainsString('Helpdesk', (new InvitationNotification($invitation))->render());
     }
 
     // ======================================================================

@@ -27,12 +27,13 @@ class InvitationNotification extends Mailable
         $frontendUrl = env('FRONTEND_URL', 'http://localhost:5173');
         $url = "{$frontendUrl}/accept-invitation?token={$this->invitation->token}";
         
-        $organization = $this->invitation->organization;
+        // An invitation into a non-tenant group has no organization.
+        $joining = $this->invitation->organization?->name ?? config('app.name');
         $role = $this->invitation->role;
         $invitedBy = $this->invitation->invitedBy;
         $expiresAt = $this->invitation->expires_at;
 
-        return $this->subject("You've been invited to join {$organization->name}")
+        return $this->subject("You've been invited to join {$joining}")
             ->html("
                 <!DOCTYPE html>
                 <html>
@@ -43,7 +44,7 @@ class InvitationNotification extends Mailable
                 <body style='font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;'>
                     <div style='background-color: #f4f4f4; padding: 20px; border-radius: 5px; margin-bottom: 20px;'>
                         <h1 style='color: #333; margin-top: 0;'>Hello!</h1>
-                        <p>You have been invited by <strong>{$invitedBy->name}</strong> to join <strong>{$organization->name}</strong> as a <strong>{$role->name}</strong>.</p>
+                        <p>You have been invited by <strong>{$invitedBy->name}</strong> to join <strong>{$joining}</strong> as a <strong>{$role->name}</strong>.</p>
                     </div>
                     
                     <div style='text-align: center; margin: 30px 0;'>

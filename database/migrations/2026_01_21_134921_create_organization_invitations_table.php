@@ -19,7 +19,7 @@ return new class extends Migration
             // route_group: which group the invitee joins (NULL for legacy/default).
             $table->string('route_group')->nullable();
             $table->foreignId('role_id')->constrained()->onDelete('cascade');
-            $table->string('token', 64)->unique()->index();
+            $table->string('token', 64)->unique();
             $table->foreignId('invited_by')->constrained('users')->onDelete('cascade');
             $table->enum('status', ['pending', 'accepted', 'expired', 'cancelled'])->default('pending');
             $table->timestamp('expires_at')->nullable();
@@ -27,8 +27,9 @@ return new class extends Migration
             $table->timestamps();
             $table->softDeletes();
 
-            // Prevent duplicate pending invitations for same email + organization
-            $table->unique(['email', 'organization_id', 'status'], 'org_inv_unique_pending');
+            // Not unique: one email can have several cancelled or expired
+            // invitations. The controller refuses a second pending one.
+            $table->index(['email', 'organization_id', 'status'], 'org_inv_email_org_status');
         });
     }
 
